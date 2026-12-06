@@ -15,9 +15,9 @@ export class MessagePoller extends IMessagePoller {
     // so a much smaller lookback than a full week is enough to catch those on every tick.
     static readonly FAST_LOOKBACK_MS = 1000 * 60 * 30;
 
-    // Periodically we still widen the lookback to a full week so we don't permanently miss
-    // things that can legitimately change well outside the fast window (e.g. a read receipt
-    // or notification flag on an older message).
+    // Periodically widen the date predicate to one week. Discovery still reads only
+    // the newest 100 joined rows, NOT every row in that week. Older untracked changes
+    // can remain undiscovered; this is bounded best-effort recovery, not a replay.
     static readonly RECONCILE_LOOKBACK_MS = 1000 * 60 * 60 * 24 * 7;
 
     static readonly RECONCILE_INTERVAL_MS = 1000 * 60 * 5;
@@ -43,6 +43,8 @@ export class MessagePoller extends IMessagePoller {
         // query. We only fetch attachments for the small set of rows that actually changed.
         const [search, __] = await this.repo.getMessages({
             after: afterLookback,
+            limit: 100,
+            sort: "DESC",
             withChats: true,
             withAttachments: false,
             orderBy: "message.dateCreated"
@@ -51,8 +53,18 @@ export class MessagePoller extends IMessagePoller {
         // Filter out messages that aren't within our actual range.
         // Do this here instead of in SQLite to save on performance
         const afterTime = after.getTime();
+        const trackedIds = new Set(this.unsentIds);
         let entries = search.filter(e => (
             (e.dateCreated?.getTime() ?? 0) >= afterTime ||
+            // Apple can change send/error evidence without advancing any timestamp.
+            // Also rediscover still-pending outgoing rows after a poller restart.
+            (e.isFromMe && (
+                (!e.isSent && (e.error ?? 0) === 0 && !trackedIds.has(e.ROWID)) ||
+                (this.cache.messageStates[e.guid] && (
+                    (e.isSent ?? null) !== this.cache.messageStates[e.guid].isSent ||
+                    (e.error ?? 0) !== this.cache.messageStates[e.guid].error
+                ))
+            )) ||
             // Date delivered only matters if it's from you
             (e.isFromMe && (e.dateDelivered?.getTime() ?? 0)) >= afterTime ||
             (e.isFromMe && !e.dateDelivered && e.isDelivered) ||
@@ -90,29 +102,44 @@ export class MessagePoller extends IMessagePoller {
             entries = entries.map(e => hydratedByRowId.get(e.ROWID) ?? e);
         }
 
-        // Handle group changes
-        const groupChangeEntries = entries.filter(e => isEmpty(e.text) && [1, 2, 3].includes(e.itemType));
-        results = results.concat(this.handleGroupChanges(groupChangeEntries));
-
-        // Fetch previously unsent messages
-        if (this.unsentIds.length > 0) {
-            const [previouslyUnsentEntries, _] = await this.repo.getMessages({
+        // Fetch previously unsent messages before any cache mutation or settlement.
+        // These reads are later observations than discovery/hydration for overlapping IDs.
+        const previouslyUnsentEntries: Message[] = [];
+        // Explicit bounded ID queries avoid the repository's default 100-row truncation.
+        for (let offset = 0; offset < this.unsentIds.length; offset += 100) {
+            const ids = this.unsentIds.slice(offset, offset + 100);
+            const [trackedEntries] = await this.repo.getMessages({
                 withChats: true,
+                withAttachments: true,
+                limit: ids.length,
                 where: [
                     {
-                        statement: `message.ROWID in (${this.unsentIds.join(", ")})`,
+                        statement: `message.ROWID in (${ids.join(", ")})`,
                         args: null
                     }
                 ]
             });
-            results = results.concat(await this.handlePreviouslyUnsent(previouslyUnsentEntries));
+            previouslyUnsentEntries.push(...trackedEntries);
         }
+        const accepted = new Map(entries.map(e => [e.ROWID, e]));
+        for (const entry of previouslyUnsentEntries) accepted.set(entry.ROWID, entry);
+        entries = [...accepted.values()];
+
+        const groupChangeEntries = entries.filter(e => isEmpty(e.text) && [1, 2, 3].includes(e.itemType));
+        results = results.concat(this.handleGroupChanges(groupChangeEntries));
+        results = results.concat(await this.handlePreviouslyUnsent(previouslyUnsentEntries));
+        // Tracked terminal rows have already been processed, including manager-owned errors.
+        const settledIds = new Set(previouslyUnsentEntries
+            .filter(e => e.isSent || (e.error ?? 0) > 0).map(e => e.ROWID));
+        entries = entries.filter(e => !settledIds.has(e.ROWID));
 
         // Handle new unsent messages
-        const unsent = entries.filter(e => !e.isSent);
+        const unsent = entries.filter(e => e.isFromMe && !e.isSent && (e.error ?? 0) === 0);
+        const pendingIds = new Set(this.unsentIds);
         for (const entry of unsent) {
-            if (!this.unsentIds.includes(entry.ROWID)) {
+            if (!pendingIds.has(entry.ROWID)) {
                 this.unsentIds.push(entry.ROWID);
+                pendingIds.add(entry.ROWID);
             }
         }
 
@@ -177,12 +204,14 @@ export class MessagePoller extends IMessagePoller {
         const unsent = entries.filter(item => !item.isSent && (item?.error ?? 0) === 0);
 
         // Update the global list containing messages that are still unsent
-        this.unsentIds = unsent.map(e => e.ROWID);
+        const observedIds = new Set(entries.map(e => e.ROWID));
+        this.unsentIds = this.unsentIds.filter(id => !observedIds.has(id)).concat(unsent.map(e => e.ROWID));
 
         // Gather the new sent messages
         for (const entry of sent) {
-            const event = this.processMessageEvent(entry);
-            if (!event) continue;
+            // Leaving unsentIds is itself a transition, even if another poller
+            // already cached this row. Never drop promise settlement or the update.
+            const event = this.processMessageEvent(entry) ?? "updated-entry";
 
             // Resolve the promise for sent messages from a client
             Server().messageManager.resolve(entry);
@@ -193,8 +222,7 @@ export class MessagePoller extends IMessagePoller {
 
         // Gather the errored messages
         for (const entry of errored) {
-            const event = this.processMessageEvent(entry);
-            if (!event) continue;
+            this.processMessageEvent(entry);
 
             const success = await Server().messageManager.reject("message-send-error", entry);
             Server().log(

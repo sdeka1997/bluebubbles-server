@@ -43,6 +43,8 @@ export type MessageResponse = {
     dateDelivered: number | null;
     isFromMe: boolean;
     isDelayed?: boolean;
+    /** Apple send evidence; null/absent means unknown, not sent. */
+    isSent?: boolean | null;
     isDelivered?: boolean;
     isAutoReply?: boolean;
     isSystemMessage?: boolean;

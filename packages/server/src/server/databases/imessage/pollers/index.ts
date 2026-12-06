@@ -18,6 +18,8 @@ export enum IMessagePollType {
 type MessageState = {
     cacheTime: number;
     dateCreated: number;
+    isSent: boolean | null;
+    error: number;
     isDelivered: boolean;
     dateDelivered: number;
     dateRead: number;
@@ -110,6 +112,8 @@ export abstract class IMessagePoller extends Loggable {
         if (delivered > state.dateDelivered) return "updated-entry";
 
         if (message.isDelivered !== state.isDelivered) return "updated-entry";
+        if ((message.isSent ?? null) !== state.isSent) return "updated-entry";
+        if ((message.error ?? 0) !== state.error) return "updated-entry";
 
         const read = message?.dateRead ? message.dateRead.getTime() : 0;
         if (read > state.dateRead) return "updated-entry";
@@ -141,6 +145,8 @@ export abstract class IMessagePoller extends Loggable {
         this.cache.messageStates[message.guid] = {
             cacheTime: new Date().getTime(),
             dateCreated: message.dateCreated.getTime(),
+            isSent: message.isSent ?? null,
+            error: message.error ?? 0,
             isDelivered: message.isDelivered ?? false,
             dateDelivered: message?.dateDelivered ? message.dateDelivered.getTime() : 0,
             dateRead: message?.dateRead ? message.dateRead.getTime() : 0,

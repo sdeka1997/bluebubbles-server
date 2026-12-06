@@ -166,6 +166,7 @@ export class MessageSerializer {
             dateCreated: message.dateCreated ? message.dateCreated.getTime() : null,
             dateRead: message.dateRead ? message.dateRead.getTime() : null,
             dateDelivered: message.dateDelivered ? message.dateDelivered.getTime() : null,
+            isSent: message.isSent ?? null,
             isDelivered: message.isDelivered,
             isFromMe: message.isFromMe,
             hasDdResults: message.hasDdResults,
