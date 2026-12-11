@@ -536,6 +536,17 @@ export class HttpRoutes {
                         controller: MessageRouter.editMessage
                     },
                     {
+                        method: HttpMethod.GET,
+                        path: "edit-with-mentions-v1/capability",
+                        controller: MessageRouter.getMentionEditCapability
+                    },
+                    {
+                        method: HttpMethod.POST,
+                        path: ":guid/edit-with-mentions-v1",
+                        validators: [MessageValidator.validateEdit],
+                        controller: MessageRouter.editMessageWithMentions
+                    },
+                    {
                         method: HttpMethod.POST,
                         path: ":guid/unsend",
                         validators: [MessageValidator.validateUnsend],

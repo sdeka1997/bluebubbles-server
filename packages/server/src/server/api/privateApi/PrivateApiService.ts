@@ -27,6 +27,10 @@ import { Loggable } from "../../lib/logging/Loggable";
 
 // We only want to allow one write at a time
 const writeLock = new Sema(1);
+const MESSAGES_PROCESS = "com.apple.MobileSMS";
+const EDIT_WITH_MENTIONS = "edit-message-with-mentions-v1";
+// Includes LF (and optional CR). Keep the native receive cap aligned.
+const MAX_HELPER_FRAME_BYTES = 16 * 1024 * 1024;
 
 export class PrivateApiService extends Loggable {
     tag = "PrivateApiService";
@@ -36,6 +40,13 @@ export class PrivateApiService extends Loggable {
     clients: Socket[] = [];
 
     activeClients: Record<string, Socket> = {};
+
+    // Also records which sockets have already registered, so a superseded socket cannot reclaim ownership.
+    private messagesEditCapability = new WeakMap<Socket, boolean>();
+
+    private mentionEditOwners = new Map<TransactionPromise, Socket>();
+    private helperGeneration = 0;
+    private mentionEditListener?: net.Server;
 
     restartCounter = 0;
 
@@ -105,15 +116,20 @@ export class PrivateApiService extends Loggable {
     async start(): Promise<void> {
         // Configure & start the listener
         this.log.debug("Starting Private API Helper Services...");
+        const generation = this.helperGeneration;
         await this.configureServer();
+        const listener = this.server;
 
         // we need to get the port to open the server on (to allow multiple users to use the bundle)
         // we'll base this off the users uid (a unique id for each user, starting from 501)
         // we'll subtract 501 to get an id starting at 0, incremented for each user
         // then we add this to the base port to get a unique port for the socket
         this.log.info(`Starting socket server on port ${PrivateApiService.port}`);
-        this.server.listen(PrivateApiService.port, "localhost", 511, () => {
+        listener.listen(PrivateApiService.port, "localhost", 511, () => {
             this.restartCounter = 0;
+            if (listener === this.server && generation === this.helperGeneration) {
+                this.mentionEditListener = listener;
+            }
         });
 
         await this.startPerMode();
@@ -148,7 +164,14 @@ export class PrivateApiService extends Loggable {
         return null;
     }
 
-    registerClient(process: string, socket: Socket) {
+    registerClient(process: string, socket: Socket, advertisesMentionEdits = false) {
+        if (process === MESSAGES_PROCESS) {
+            if (!this.clients.includes(socket) || socket.destroyed || !socket.writable || socket.readableEnded) return;
+            const previous = this.activeClients[process];
+            if (this.messagesEditCapability.has(socket) && previous !== socket) return;
+            this.messagesEditCapability.set(socket, advertisesMentionEdits);
+            if (previous && (previous !== socket || !advertisesMentionEdits)) this.rejectMentionEdits(previous);
+        }
         this.activeClients[process] = socket;
         this.emit("client-registered", { process, socket });
     }
@@ -168,8 +191,28 @@ export class PrivateApiService extends Loggable {
             this.log.info(`Removed socket client (Total: ${this.clients.length})`);
         }
 
-        if (proc) {
+        if (proc && this.activeClients[proc] === client) {
             delete this.activeClients[proc];
+        }
+        if (this.activeClients[MESSAGES_PROCESS] === client) {
+            delete this.activeClients[MESSAGES_PROCESS];
+        }
+        this.rejectMentionEdits(client);
+    }
+
+    private getMentionEditClient(): Socket | undefined {
+        const client = this.activeClients[MESSAGES_PROCESS];
+        if (client && this.messagesEditCapability.get(client) === true && this.clients.includes(client) &&
+            !client.destroyed && client.writable && !client.readableEnded) {
+            return client;
+        }
+    }
+
+    private rejectMentionEdits(client: Socket) {
+        for (const [transaction, owner] of this.mentionEditOwners) {
+            if (owner === client && !transaction.isResolved) {
+                transaction.reject(new Error("Messages helper ownership lost; edit outcome is unknown"));
+            }
         }
     }
 
@@ -256,11 +299,14 @@ export class PrivateApiService extends Loggable {
                     // Resolve the promise from the transaction manager
                     const idx = this.transactionManager.findIndex(data.transactionId);
                     if (idx >= 0) {
+                        const transaction = this.transactionManager.promises[idx];
+                        const owner = this.mentionEditOwners.get(transaction);
+                        if (owner && (owner !== socket || owner !== this.getMentionEditClient())) continue;
                         if (isNotEmpty(data?.error ?? "")) {
-                            this.transactionManager.promises[idx].reject(data.error);
+                            transaction.reject(data.error);
                         } else {
                             const result = this.readTransactionData(data);
-                            this.transactionManager.promises[idx].resolve(data.identifier, result);
+                            transaction.resolve(data.identifier, result);
                         }
                     }
                 } catch (ex: any) {
@@ -281,7 +327,49 @@ export class PrivateApiService extends Loggable {
     }
 
     setupListeners(socket: net.Socket) {
-        socket.on("data", (event: string) => this.onEvent(event, socket));
+        // TCP chunks are not records. Decode UTF-8 only after assembling each line.
+        let pending = Buffer.alloc(0);
+        let used = 0;
+        const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+        const clear = () => { pending = Buffer.alloc(0); used = 0; };
+        socket.once("close", clear);
+        socket.on("data", (chunk: Buffer) => {
+            for (let offset = 0; offset < chunk.length && !socket.destroyed;) {
+                const lf = chunk.indexOf(0x0a, offset);
+                const end = lf === -1 ? chunk.length : lf;
+                const size = end - offset;
+                if (used + size >= MAX_HELPER_FRAME_BYTES) { // reserve one byte for LF
+                    clear();
+                    this.log.warn("Closing helper socket: frame exceeds byte limit");
+                    socket.destroy();
+                    return;
+                }
+                const buffered = used > 0 || lf === -1;
+                if (buffered) {
+                    const next = used + size;
+                    if (next > pending.length) {
+                        const grown = Buffer.allocUnsafe(Math.min(MAX_HELPER_FRAME_BYTES - 1,
+                            Math.max(256, pending.length * 2, next)));
+                        pending.copy(grown, 0, 0, used);
+                        pending = grown;
+                    }
+                    if (size > 0) chunk.copy(pending, used, offset, end);
+                    used = next;
+                }
+                if (lf === -1) return;
+                const frame = buffered ? pending.subarray(0, used) : chunk.subarray(offset, end);
+                clear();
+                offset = lf + 1;
+                let event: string;
+                try {
+                    event = decoder.decode(frame);
+                } catch {
+                    this.log.warn("Ignoring helper frame with invalid UTF-8");
+                    continue;
+                }
+                void this.onEvent(event, socket);
+            }
+        });
     }
 
     private readTransactionData(response: NodeJS.Dict<any>) {
@@ -302,15 +390,60 @@ export class PrivateApiService extends Loggable {
         return data;
     }
 
+    get mentionEditProtocolVersion(): 0 | 1 {
+        return this.acceptsMentionEdits() && this.getMentionEditClient() ? 1 : 0;
+    }
+
+    private acceptsMentionEdits(): boolean {
+        return !this.isRestarting && this.mentionEditListener === this.server && !!this.server?.listening;
+    }
+
     async writeData(
         action: string,
         data: NodeJS.Dict<any>,
         transaction?: TransactionPromise
     ): Promise<TransactionResult> {
         const msg = "Failed to send request to Private API!";
+        const withMentions = action === EDIT_WITH_MENTIONS;
+        const generation = this.helperGeneration;
+        // A request entering after stop has advanced the generation must not queue for a future listener.
+        if (withMentions && !this.acceptsMentionEdits()) {
+            const error = new Error("Messages helper is unavailable for mention edits before dispatch");
+            if (transaction && !transaction.isResolved) transaction.reject(error);
+            throw error;
+        }
         await writeLock.acquire();
 
         try {
+            if (withMentions) {
+                if (generation !== this.helperGeneration || !this.acceptsMentionEdits()) {
+                    throw new Error("Messages helper stopped before dispatch");
+                }
+                // Resolve ownership after acquiring the write lock; never fall back to broadcast.
+                const owner = this.getMentionEditClient();
+                if (!owner || !transaction || transaction.isResolved) {
+                    throw new Error("Current Messages helper is unavailable for mention edits");
+                }
+                const packet = `${JSON.stringify({ action, data, transactionId: transaction.transactionId })}\n`;
+                this.mentionEditOwners.set(transaction, owner);
+                this.transactionManager.add(transaction);
+                const unbind = () => this.mentionEditOwners.delete(transaction);
+                void transaction.promise.then(unbind, unbind);
+                // Bind before the write (a reply may arrive immediately). Ownership loss or
+                // timeout must also unblock us if the socket never calls its write callback.
+                const result = transaction.promise.catch(error => {
+                    if (error === "Transaction timeout") {
+                        throw new Error("Messages helper reply timed out; edit outcome is unknown");
+                    }
+                    throw error;
+                });
+                const write = this.writeToClient(owner, packet).catch(() => {
+                    throw new Error("Messages helper write failed; edit outcome is unknown");
+                });
+                await Promise.race([write, result]);
+                return result;
+            }
+
             // If we have a transaction, add it to the manager
             if (transaction) {
                 this.transactionManager.add(transaction);
@@ -336,6 +469,10 @@ export class PrivateApiService extends Loggable {
                 return transaction.promise;
             }
         } catch (ex: any) {
+            if (withMentions) {
+                if (transaction && !transaction.isResolved) transaction.reject(ex);
+                throw ex;
+            }
             this.log.debug(`${msg} ${ex?.message ?? ex}`);
         } finally {
             // Release the lock after a short delay.
@@ -375,6 +512,9 @@ export class PrivateApiService extends Loggable {
     }
 
     destroySocketClients() {
+        this.helperGeneration++;
+        const messages = this.activeClients[MESSAGES_PROCESS];
+        if (messages) this.rejectMentionEdits(messages);
         for (const client of this.clients) {
             if (client.destroyed) continue;
             client.destroy();
@@ -399,6 +539,7 @@ export class PrivateApiService extends Loggable {
     }
 
     async stop() {
+        this.mentionEditListener = undefined;
         this.log.info(`Stopping Private API Helper...`);
 
         try {

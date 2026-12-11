@@ -383,20 +383,25 @@ export class MessageInterface {
         messageGuid,
         editedMessage,
         backwardsCompatMessage,
-        partIndex = 0
-    }: EditMessageParams) {
+        partIndex = 0,
+        mentionRanges
+    }: EditMessageParams & Pick<Parameters<ReturnType<typeof Server>["privateApi"]["message"]["edit"]>[0], "mentionRanges">) {
         checkPrivateApiStatus();
         if (!isMinVentura) throw new Error("Unsend message is only supported on macOS Ventura and newer!");
 
         const msg = await Server().iMessageRepo.getMessage(messageGuid, false, false);
         const currentEditDate = msg?.dateEdited ?? 0;
-        await Server().privateApi.message.edit({
+        const result = await Server().privateApi.message.edit({
             chatGuid,
             messageGuid,
             editedMessage,
             backwardsCompatMessage,
-            partIndex: partIndex ?? 0
+            partIndex: partIndex ?? 0,
+            ...(mentionRanges ? { mentionRanges } : {})
         });
+        if (mentionRanges?.length && result?.data?.editMentionsVersion !== 1) {
+            throw new Error("Messages helper did not confirm the mention edit protocol; edit outcome is unknown");
+        }
 
         const maxWaitMs = 30000;
         const retMessage = await resultAwaiter({

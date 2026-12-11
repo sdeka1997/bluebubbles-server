@@ -9,6 +9,8 @@ import { isMinCatalina, isMinMonterey } from "@server/env";
 import { toHelperReaction } from "@server/api/reactions";
 import { ChatLookup, withChatLookup } from "../chatLookup";
 
+export type EditMentionRange = { location: number; length: number; mention: string };
+
 export class PrivateApiMessage extends PrivateApiAction {
     tag = "PrivateApiMessage";
 
@@ -115,15 +117,18 @@ export class PrivateApiMessage extends PrivateApiAction {
         messageGuid,
         editedMessage,
         backwardsCompatMessage,
-        partIndex
+        partIndex,
+        mentionRanges
     }: {
         chatGuid: string;
         messageGuid: string;
         editedMessage: string;
         backwardsCompatMessage: string;
         partIndex: number;
+        mentionRanges?: EditMentionRange[];
     }): Promise<TransactionResult> {
-        const action = "edit-message";
+        const hasMentions = Boolean(mentionRanges?.length);
+        const action = hasMentions ? "edit-message-with-mentions-v1" : "edit-message";
         this.throwForNoMissingFields(action, [chatGuid, messageGuid, editedMessage, backwardsCompatMessage, partIndex]);
         const request = new TransactionPromise(TransactionType.MESSAGE);
         return this.sendApiMessage(
@@ -133,7 +138,8 @@ export class PrivateApiMessage extends PrivateApiAction {
                 messageGuid,
                 editedMessage,
                 backwardsCompatibilityMessage: backwardsCompatMessage,
-                partIndex
+                partIndex,
+                ...(hasMentions ? { mentionRanges } : {})
             },
             request
         );

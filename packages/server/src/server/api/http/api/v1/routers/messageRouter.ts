@@ -18,6 +18,30 @@ import { BadRequest, IMessageError, NotFound } from "../responses/errors";
 import { parseWithQuery } from "../utils";
 import { isMinVentura } from "@server/env";
 
+function splitsSurrogate(text: string, at: number) {
+  return at > 0 && at < text.length &&
+    text.charCodeAt(at - 1) >= 0xd800 && text.charCodeAt(at - 1) <= 0xdbff &&
+    text.charCodeAt(at) >= 0xdc00 && text.charCodeAt(at) <= 0xdfff;
+}
+
+function validateEditMentionRanges(text: unknown, ranges: unknown) {
+  if (typeof text !== 'string' || !Array.isArray(ranges)) throw new TypeError('Expected edit text and range list');
+  const sorted = ranges.map(r => {
+    const { location, length, mention } = r ?? {};
+    if (!Number.isSafeInteger(location) || !Number.isSafeInteger(length) ||
+        location < 0 || length <= 0 || location > text.length || length > text.length - location ||
+        splitsSurrogate(text, location) || splitsSurrogate(text, location + length) ||
+        typeof mention !== 'string' || !mention.trim()) throw new TypeError('Invalid UTF-16 mention range or address');
+    return { location, length, mention };
+  }).sort((a, b) => a.location - b.location);
+  let end = 0;
+  for (const {location, length} of sorted) {
+    if (location < end) throw new TypeError('Overlapping mention ranges');
+    end = location + length;
+  }
+  return sorted;
+}
+
 export class MessageRouter {
     static async sentCount(ctx: RouterContext, _: Next) {
         const { after, before, chatGuid, minRowId, maxRowId } = ctx.request.query;
@@ -788,8 +812,37 @@ export class MessageRouter {
     }
 
     static async editMessage(ctx: RouterContext, _: Next) {
+        return MessageRouter.editMessageInternal(ctx, false);
+    }
+
+    static async getMentionEditCapability(ctx: RouterContext, _: Next) {
+        const server = Server();
+        const editMentionsVersion = isMinVentura && server.repo.getConfig("enable_private_api")
+            ? (server.privateApi?.mentionEditProtocolVersion ?? 0) : 0;
+        ctx.set("Cache-Control", "no-store");
+        return new Success(ctx, { data: { editMentionsVersion } }).send();
+    }
+
+    // Register as POST /message/:guid/edit-with-mentions-v1 with the same auth as /edit.
+    static async editMessageWithMentions(ctx: RouterContext, _: Next) {
+        return MessageRouter.editMessageInternal(ctx, true);
+    }
+
+    private static async editMessageInternal(ctx: RouterContext, withMentions: boolean) {
         const { guid: messageGuid } = ctx.params ?? {};
-        const { editedMessage, backwardsCompatibilityMessage, partIndex } = ctx?.request?.body ?? {};
+        const { editedMessage, backwardsCompatibilityMessage, partIndex, mentionRanges: rawRanges } = ctx?.request?.body ?? {};
+        let mentionRanges: ReturnType<typeof validateEditMentionRanges> | undefined;
+        if (withMentions) {
+            try {
+                mentionRanges = validateEditMentionRanges(editedMessage, rawRanges);
+                if (!mentionRanges.length) throw new TypeError("At least one mention range is required");
+                if (!Number.isSafeInteger(partIndex) || partIndex < 0) throw new TypeError("Invalid edit part index");
+            } catch (ex: any) {
+                throw new BadRequest({ error: ex.message });
+            }
+        } else if (rawRanges !== undefined) {
+            throw new BadRequest({ error: "Mention ranges require the versioned edit route" });
+        }
 
         // Fetch the message we are reacting to
         const message = await Server().iMessageRepo.getMessage(messageGuid, true, true);
@@ -805,7 +858,8 @@ export class MessageRouter {
                 messageGuid,
                 editedMessage,
                 backwardsCompatMessage: backwardsCompatibilityMessage,
-                partIndex
+                partIndex,
+                ...(mentionRanges ? { mentionRanges } : {})
             });
 
             return new Success(ctx, {
