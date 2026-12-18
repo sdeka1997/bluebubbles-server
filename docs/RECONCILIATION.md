@@ -1,6 +1,6 @@
-# BlueBubbles reconciliation record
+# Historical BlueBubbles reconciliation record — retired
 
-Last verified: 2026-10-26 (UTC). Regenerate with `docs/reconcile.sh` (below).
+> **Historical snapshot only.** Last verified 2026-10-26 UTC against the retired Ventura/daily build topology. The referenced worktrees and build lines are not current instructions. Do not regenerate this record or use it to select a build. `docs/reconcile.sh` is now an inert fail-fast marker. Current pins, topology, recovery state and approval gates live in the private BubbleBeam ops repository.
 
 ## The invariant
 
@@ -80,13 +80,6 @@ cherry-pick onto the previous deployed line.
 - **Never trust `origin/<branch>` without checking the fetch refspec.** The
   reconcile script reads tips from the GitHub API.
 
-## How to re-verify
+## Historical verification method — retired
 
-```
-# on the Air
-~/BlueBubbles-Alpha-Build/scripts/reconcile.sh
-```
-It prints, for app and server: deployed commit vs fork `deployed/*` branch,
-each PR's GitHub head vs fork tip, and the merged-tree diff of the deployed
-build against upstream + all open PRs. Anything not listed under *Known
-private-only differences* is a finding.
+The former Air reconciliation command depended on removed daily-build worktrees and must not be reconstructed or run. `docs/reconcile.sh` exits with status 2 by design. For current verification, begin with the private BubbleBeam ops repository and its component manifest; any new source comparison requires a separately approved, current-path procedure.
