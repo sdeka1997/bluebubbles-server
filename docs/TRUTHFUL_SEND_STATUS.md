@@ -41,9 +41,10 @@ Vertical RED/GREEN cycles were executed before each implementation slice: serial
 
 Commands (Node 22.23.5 on Air, max two workers):
 ```
-# Worktree root
+# Existing truthful-send-status worktree root
 node --test --test-concurrency=2 packages/server/test/truthfulSendStatus.test.cjs
-BB_TEST_SOURCE_ROOT="$HOME/BlueBubbles-Worktrees/wgroup/packages/server/src/server" node --test --test-concurrency=2 packages/server/test/truthfulSendStatus.test.cjs
+# Historical baseline replay used the removed wgroup worktree. That command is intentionally
+# not runnable from this record; create a fresh isolated checkout of base 24d96ed6 before any replay.
 # Full suite MUST run from packages/server (cwd-relative updater fixtures)
 node --require ../../register-test-ts.cjs --test --test-concurrency=2 test/*.test.ts test/truthfulSendStatus.test.cjs
 node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json
