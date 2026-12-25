@@ -24,6 +24,7 @@ import { Chat } from "@server/databases/imessage/entity/Chat";
 import path from "path";
 import { DBWhereItem } from "@server/databases/imessage/types";
 import { isValidReaction, STANDARD_REACTIONS } from "@server/api/reactions";
+import { assertCreateGroupTransport } from "@server/api/privateApi/chatLookup";
 
 export class MessageInterface {
     static possibleReactions: string[] = [...STANDARD_REACTIONS];
@@ -53,6 +54,7 @@ export class MessageInterface {
         chatLookup = null
     }: SendMessageParams): Promise<Message> {
         if (!chatGuid) throw new Error("No chat GUID provided");
+        assertCreateGroupTransport(chatGuid, method, chatLookup);
 
         Server().log(`Sending message "${message}" to ${chatGuid}`, "debug");
 
@@ -157,6 +159,7 @@ export class MessageInterface {
         chatLookup = null
     }: SendAttachmentParams): Promise<Message> {
         if (!chatGuid) throw new Error("No chat GUID provided");
+        assertCreateGroupTransport(chatGuid, method, chatLookup);
 
         // Copy the attachment to a more permanent storage
         const newPath = FileSystem.copyAttachment(attachmentPath, attachmentName, method);

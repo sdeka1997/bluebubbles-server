@@ -7,9 +7,30 @@ export type ChatLookup = {
     groupId?: string | null;
     participants?: string[] | string | null;
     service?: string | null;
+    createGroup?: boolean | string | null;
 };
 
 const isFilledString = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+const explicitlyCreatesGroup = (lookup?: ChatLookup | null): boolean =>
+    lookup?.createGroup === true || lookup?.createGroup === "true";
+
+/**
+ * Group creation is a Private-API-only operation for an explicitly provisional target.
+ * Validate before an awaiter, attachment copy, or AppleScript side effect is created.
+ */
+export const assertCreateGroupTransport = (
+    chatGuid: string,
+    method: string,
+    lookup?: ChatLookup | null
+): void => {
+    if (!explicitlyCreatesGroup(lookup)) return;
+    if (method !== "private-api") {
+        throw new Error("Explicit group creation requires the Private API send method");
+    }
+    if (!chatGuid.startsWith("new-group;-;")) {
+        throw new Error("Explicit group creation requires a provisional new-group chat GUID");
+    }
+};
 
 /**
  * Adds any valid lookup hints to a helper payload. Without hints the payload is returned unchanged.
@@ -25,5 +46,6 @@ export const withChatLookup = <T extends Record<string, any>>(data: T, lookup?: 
     if (participants.length > 0) result.participants = participants;
 
     if (isFilledString(lookup?.service)) result.service = lookup.service;
+    if (explicitlyCreatesGroup(lookup)) result.createGroup = true;
     return result as T;
 };

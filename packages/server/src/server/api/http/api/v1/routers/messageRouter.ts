@@ -275,7 +275,8 @@ export class MessageRouter {
             ddScan,
             groupId,
             participants,
-            service
+            service,
+            createGroup
         } = ctx?.request?.body ?? {};
 
         // Add to send cache
@@ -295,7 +296,7 @@ export class MessageRouter {
                 tempGuid,
                 partIndex,
                 ddScan,
-                chatLookup: { groupId, participants, service }
+                chatLookup: { groupId, participants, service, createGroup }
             });
 
             // Remove from cache
@@ -377,7 +378,8 @@ export class MessageRouter {
             isAudioMessage,
             groupId,
             participants,
-            service
+            service,
+            createGroup
         } = ctx.request?.body ?? {};
         const attachment = files?.attachment as File;
 
@@ -397,7 +399,7 @@ export class MessageRouter {
                 effectId,
                 selectedMessageGuid,
                 partIndex,
-                chatLookup: { groupId, participants, service }
+                chatLookup: { groupId, participants, service, createGroup }
             });
 
             // Remove from cache
@@ -464,7 +466,8 @@ export class MessageRouter {
             ddScan,
             groupId,
             participants,
-            service
+            service,
+            createGroup
         } = ctx?.request?.body ?? {};
 
         // Add to send cache if tempGuid is provided
@@ -483,7 +486,7 @@ export class MessageRouter {
                 selectedMessageGuid,
                 partIndex,
                 ddScan,
-                chatLookup: { groupId, participants, service }
+                chatLookup: { groupId, participants, service, createGroup }
             });
 
             // Remove from cache
@@ -572,7 +575,8 @@ export class MessageRouter {
             isComplete = false,
             groupId,
             participants,
-            service
+            service,
+            createGroup
         } = ctx.request?.body ?? {};
         const chunk = files?.chunk as File;
 
@@ -617,7 +621,7 @@ export class MessageRouter {
                     effectId,
                     selectedMessageGuid,
                     partIndex,
-                    chatLookup: { groupId, participants, service }
+                    chatLookup: { groupId, participants, service, createGroup }
                 });
 
                 // Remove from cache
