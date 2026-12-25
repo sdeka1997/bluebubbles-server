@@ -69,6 +69,18 @@ test("all message routes forward the explicit group-creation flag", () => {
     assert.equal(matches.length, 4);
 });
 
+test("multipart send confirmation reloads every attachment for client reconciliation", () => {
+    const packageRoot = process.cwd().endsWith("packages/server")
+        ? process.cwd()
+        : resolve(process.cwd(), "packages/server");
+    const source = readFileSync(resolve(packageRoot, "src/server/api/interfaces/messageInterface.ts"), "utf8");
+    const multipartStart = source.indexOf("static async sendMultipart");
+    const multipartEnd = source.indexOf("static async searchMessagesPrivateApi", multipartStart);
+    const multipart = source.slice(multipartStart, multipartEnd);
+
+    assert.match(multipart, /getMessage\(result\.identifier, true, true\)/);
+});
+
 test("explicit group creation requires a provisional GUID and Private API", () => {
     for (const createGroup of [true, "true"] as const) {
         assert.throws(

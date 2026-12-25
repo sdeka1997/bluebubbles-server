@@ -633,7 +633,7 @@ export class MessageInterface {
         const retMessage = await resultAwaiter({
             maxWaitMs,
             getData: async _ => {
-                return await Server().iMessageRepo.getMessage(result.identifier, true, false);
+                return await Server().iMessageRepo.getMessage(result.identifier, true, true);
             }
         });
 
