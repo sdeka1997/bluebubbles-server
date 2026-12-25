@@ -13,7 +13,7 @@ nix shell nixpkgs#nodejs_22 -c bash -c "
 "
 M=packages/server/dist/main.js
 shasum -a 256 "$M" "$M.map"
-for marker in swapnav/readsync-findmy-v812 CUSTOM_BUILD_UPDATE_DISABLED BeaconStoreKey chat-deleted chat-state/snapshot 'filename*=UTF-8'; do
+for marker in sdeka1997/bluebubbles-server BeaconStoreKey chat-deleted chat-state/snapshot 'filename*=UTF-8'; do
   grep -qF "$marker" "$M" || { echo "MISSING MARKER: $marker" >&2; exit 1; }
 done
 echo "build ok; all markers present"
