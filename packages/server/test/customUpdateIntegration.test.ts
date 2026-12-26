@@ -27,9 +27,9 @@ test("every existing Install Update entrance uses the one verified installer", (
     assert.doesNotMatch(router, /autoUpdater/);
 });
 
-test("the next updater-capable server identifies itself as BubbleBeam build 21", () => {
+test("the next updater-capable server identifies itself as BubbleBeam build 22", () => {
     const policy = source("src/server/services/updateService/customBuildPolicy.ts");
-    assert.match(policy, /CUSTOM_BUILD_NUMBER = 21/);
+    assert.match(policy, /CUSTOM_BUILD_NUMBER = 22/);
     assert.doesNotMatch(policy, /OFFICIAL_UPDATES_ENABLED/);
 });
 
