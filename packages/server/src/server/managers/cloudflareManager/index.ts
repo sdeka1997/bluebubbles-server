@@ -20,7 +20,7 @@ export class CloudflareManager extends Loggable {
     // Use a default (empty) config file so we don't interfere with the default CF install (if any)
     cfgPath = path.join(FileSystem.resources, "macos", "daemons", "cloudflare", "cloudflared-config.yml");
 
-    pidPath = path.join(FileSystem.resources, "macos", "daemons", "cloudflare", "cloudflare.pid");
+    pidPath = path.join(FileSystem.baseDir, "cloudflare.pid");
 
     proc: ProcessSpawner;
 
