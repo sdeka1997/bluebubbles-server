@@ -28,15 +28,17 @@ It began as a few fixes to BlueBubbles and grew into the server side of its own 
 - Loading messages no longer blocks the server for seconds at a time.
 - Notifications for large messages, which used to be dropped, now get through, and read events are sent first.
 - The app downloads contact photos only when they've changed.
-- Self-update is turned off, so the official BlueBubbles updater can't replace this build.
+- BubbleBeam's updater selects matching architecture-specific packages from this fork; it does not install upstream BlueBubbles releases.
 
 ---
 
 ## Getting started
 
-1. Set up the Mac as for BlueBubbles: the [BlueBubbles installation guide](https://bluebubbles.app/install/) still applies.
-2. Build this repository (see below). There are no packaged releases yet.
-3. Build the Android app from [the app repository](https://github.com/sdeka1997/bluebubbles-app) and connect it to the server.
+BubbleBeam Server is a complete Mac application. You do not need to install upstream BlueBubbles first or build from source when using a packaged release.
+
+Download the [server25 Apple-silicon preview](https://github.com/sdeka1997/bluebubbles-server/releases/tag/v1.9.9-bubblebeam.25-arm64-preview.1). It is ad-hoc signed, declares macOS 15 or later, and is offered for first-time setup testing; M5 runtime compatibility remains unverified. The server20 archive is an older release. Follow [the installation guide](docs/INSTALL.md) for the final matching package, supported hardware/macOS, signing information, permissions, Firebase setup and Android pairing.
+
+Install the Android APK from [BubbleBeam Android releases](https://github.com/sdeka1997/bluebubbles-app/releases/latest). Read [the consolidated release notes](docs/RELEASE-NOTES.md) for changes and known limitations. The Mac needs to stay running, awake and connected. Private API setup is optional and requires separate host configuration; shipping helpers does not automatically enable them.
 
 ### Building
 
