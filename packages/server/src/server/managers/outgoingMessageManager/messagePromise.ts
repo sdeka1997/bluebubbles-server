@@ -35,6 +35,8 @@ export class MessagePromise {
 
     sentAt: number;
 
+    private deadline: ReturnType<typeof setTimeout>;
+
     isResolved = false;
 
     errored = false;
@@ -71,7 +73,7 @@ export class MessagePromise {
 
         // Create a timeout for how long until we "error-out".
         // Timeouts should change based on if it's an attachment or message
-        setTimeout(
+        this.deadline = setTimeout(
             () => {
                 if (this.isResolved) return;
 
@@ -85,13 +87,19 @@ export class MessagePromise {
     }
 
     async resolve(value: Message) {
+        if (this.isResolved) return;
         this.isResolved = true;
+        clearTimeout(this.deadline);
+        this.deadline = undefined;
         this.resolvePromise(value);
         await this.emitMessageMatch(value);
     }
 
     async reject(reason?: string, message: Message = null) {
+        if (this.isResolved) return;
         this.isResolved = true;
+        clearTimeout(this.deadline);
+        this.deadline = undefined;
         this.rejectPromise(new MessagePromiseRejection(reason, message, this.tempGuid));
         if (message) {
             await this.emitMessageError(message);

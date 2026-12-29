@@ -252,6 +252,12 @@ for (const matched of [true, false]) {
             isResolved: false, text: matched ? 'test' : 'different', subject: '', sentAt: 0,
             isAttachment: false, chatGuid: 'chat', rejectPromise: e => rejected.push(e)
         });
+        // Preserve the production promise contract while bypassing only its deadline.
+        promise.promise = new Promise((resolve, reject) => {
+            promise.resolvePromise = resolve;
+            promise.rejectPromise = error => { rejected.push(error); reject(error); };
+        });
+        promise.promise.catch(() => {});
         server.messageManager.add(promise);
         const cache = new IMessageCache();
         const stale = message({ isSent: true, chats: [{ guid: 'chat', isGroup: false }] });

@@ -28,6 +28,8 @@ export class TransactionPromise {
 
     type: TransactionType;
 
+    private deadline: ReturnType<typeof setTimeout>;
+
     isResolved = false;
 
     errored = false;
@@ -52,7 +54,7 @@ export class TransactionPromise {
 
         // Create a timeout for how long until we "error-out".
         // 2 minute timeout for transactions
-        setTimeout(() => {
+        this.deadline = setTimeout(() => {
             if (this.isResolved) return;
 
             // This will trigger our hook handlers, created in the constructor
@@ -61,7 +63,10 @@ export class TransactionPromise {
     }
 
     resolve(value: TransactionId, data?: any) {
+        if (this.isResolved) return;
         this.isResolved = true;
+        clearTimeout(this.deadline);
+        this.deadline = undefined;
         const output: TransactionResult = {
             type: this.type,
             identifier: value
@@ -75,7 +80,10 @@ export class TransactionPromise {
     }
 
     reject(reason?: any) {
+        if (this.isResolved) return;
         this.isResolved = true;
+        clearTimeout(this.deadline);
+        this.deadline = undefined;
         this.rejectPromise(reason);
     }
 

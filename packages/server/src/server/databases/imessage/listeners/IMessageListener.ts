@@ -6,7 +6,6 @@ import { Sema } from "async-sema";
 import { IMessageCache, IMessagePoller } from "../pollers";
 import { MessageRepository } from "..";
 import { waitMs } from "@server/helpers/utils";
-import { DebounceSubsequentWithWait } from "@server/lib/decorators/DebounceDecorator";
 import { Server } from "@server";
 
 const DEFAULT_POLL_DEBOUNCE_MS = 500;
@@ -37,6 +36,10 @@ export class IMessageListener extends Loggable {
 
     lastCheck = 0;
 
+    private lifetime: object | null = null;
+
+    private changeTask?: { lifetime: object | null; promise: Promise<void> };
+
     constructor({ filePaths, repo, cache }: { filePaths: string[], repo: MessageRepository, cache: IMessageCache }) {
         super();
 
@@ -50,7 +53,14 @@ export class IMessageListener extends Loggable {
 
     stop() {
         this.stopped = true;
-        this.removeAllListeners();
+        this.lifetime = null;
+        this.changeTask = undefined;
+        const watcher = this.watcher;
+        this.watcher = null;
+        try { watcher?.stop(); } finally {
+            watcher?.removeAllListeners();
+            this.removeAllListeners();
+        }
     }
 
     addPoller(poller: IMessagePoller) {
@@ -70,31 +80,50 @@ export class IMessageListener extends Loggable {
     }
 
     async start() {
-        this.lastCheck = this.getEarliestModifiedDate().getTime() - 60000;
+        if (this.lifetime) return;
+        const lifetime = this.lifetime = {};
         this.stopped = false;
-
-        // Perform an initial poll to kinda seed the cache.
-        // We'll use the earliest modified date of the files to determine the initial poll date.
-        // We'll also subtract 1 minute just to pre-load the cache with a little bit of data.
-        await this.poll(new Date(this.lastCheck), false);
-
-        this.watcher = new MultiFileWatcher(this.filePaths);
-        this.watcher.on("change", async (event: FileChangeEvent) => {
-            await this.handleChangeEvent(event);
-        });
-
-        this.watcher.on("error", (error) => {
-            this.log.error(`Failed to watch database files: ${this.filePaths.join(", ")}`);
-            this.log.debug(`Error: ${error}`);
-        });
-
-        this.watcher.start();
+        try {
+            this.lastCheck = this.getEarliestModifiedDate().getTime() - 60000;
+            // Seed the same one-minute window before watching for changes.
+            await this.poll(new Date(this.lastCheck), false);
+            if (this.lifetime !== lifetime) return;
+            const watcher = this.watcher = new MultiFileWatcher(this.filePaths);
+            watcher.on("change", async (event: FileChangeEvent) => {
+                if (this.lifetime === lifetime) await this.handleChangeEvent(event);
+            });
+            watcher.on("error", error => {
+                this.log.error(`Failed to watch database files: ${this.filePaths.join(", ")}`);
+                this.log.debug(`Error: ${error}`);
+            });
+            watcher.start();
+        } catch (error) {
+            if (this.lifetime === lifetime) this.stop();
+            throw error;
+        }
     }
 
-    @DebounceSubsequentWithWait('IMessageListener.handleChangeEvent', getPollDebounceMs)
     async handleChangeEvent(event: FileChangeEvent) {
+        if (this.stopped) return;
+        const lifetime = this.lifetime;
+        if (this.changeTask?.lifetime === lifetime) return this.changeTask.promise;
+        const task = { lifetime, promise: undefined as Promise<void> };
+        task.promise = (async () => {
+            try {
+                await waitMs(getPollDebounceMs());
+                if (!this.stopped && this.lifetime === lifetime) await this.processChangeEvent(event, lifetime);
+            } finally {
+                if (this.changeTask === task) this.changeTask = undefined;
+            }
+        })();
+        this.changeTask = task;
+        return task.promise;
+    }
+
+    private async processChangeEvent(event: FileChangeEvent, lifetime: object | null) {
         await this.processLock.acquire();
         try {
+            if (this.stopped || this.lifetime !== lifetime) return;
             const now = Date.now();
             let prevTime = this.lastCheck;
     
@@ -111,6 +140,7 @@ export class IMessageListener extends Loggable {
                 afterTime = now;
             }
             await this.poll(new Date(afterTime));
+            if (this.stopped || this.lifetime !== lifetime) return;
             this.lastCheck = now;
     
             this.cache.trimCaches();
@@ -126,11 +156,15 @@ export class IMessageListener extends Loggable {
     }
 
     async poll(after: Date, emitResults = true) {
+        const lifetime = this.lifetime;
         for (const poller of this.pollers) {
+            if (this.stopped || this.lifetime !== lifetime) return;
             const results = await poller.poll(after);
+            if (this.stopped || this.lifetime !== lifetime) return;
 
             if (emitResults) {
                 for (const result of results) {
+                    if (this.stopped || this.lifetime !== lifetime) return;
                     this.emit(result.eventType, result.data);
                     await waitMs(10);
                 }

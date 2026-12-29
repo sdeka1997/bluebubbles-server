@@ -57,9 +57,13 @@ export class HttpService extends Loggable {
 
     clearCacheService: ScheduledService;
 
+    private startLifetime: object | null = null;
+
     portCheckerService: ScheduledService;
 
     initialize() {
+        this.startLifetime = null;
+        this.clearCacheService?.stop();
         this.httpOpts = {};
 
         // Configure certificates
@@ -100,7 +104,7 @@ export class HttpService extends Loggable {
         // Every 6 hours, clear the send cache
         this.clearCacheService = new ScheduledService(() => {
             this.sendCache.purge();
-        }, 1000 * 60 * 60 * 6);
+        }, 1000 * 60 * 60 * 6, false);
     }
 
     configureKoa() {
@@ -175,9 +179,11 @@ export class HttpService extends Loggable {
      */
     async start() {
         if (!this.socketServer) return;
+        const lifetime = this.startLifetime = {};
 
         const port = Server().repo.getConfig("socket_port") as number;
         const portInUse = await this.checkIfPortInUse(port);
+        if (this.startLifetime !== lifetime) return;
         if (portInUse) {
             throw new Error(`Unable to start HTTP service! Port ${port} is already in use!`);
         }
@@ -228,6 +234,8 @@ export class HttpService extends Loggable {
 
         // Start the server
         this.httpServer.listen(port, () => {
+            if (this.startLifetime !== lifetime) return;
+            this.clearCacheService?.start();
             this.log.info(`Successfully started HTTP${isNotEmpty(this.httpOpts) ? "S" : ""} server`);
 
             // Once we start, let's send a hello-world to all the clients
@@ -278,6 +286,8 @@ export class HttpService extends Loggable {
 
     async stop(): Promise<void> {
         this.log.info("Stopping HTTP Service...");
+        this.startLifetime = null;
+        this.clearCacheService?.stop();
 
         try {
             await this.closeSocket();

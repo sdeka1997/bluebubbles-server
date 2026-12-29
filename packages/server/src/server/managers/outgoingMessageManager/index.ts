@@ -6,6 +6,10 @@ export class OutgoingMessageManager {
 
     add(promise: MessagePromise) {
         this.promises.push(promise);
+        const remove = () => {
+            this.promises = this.promises.filter(candidate => candidate !== promise);
+        };
+        promise.promise.then(remove, remove);
     }
 
     findIndex(message: Message, includeResolved = false): number {
